@@ -11,7 +11,9 @@ namespace COM3D2.Highheel.Plugin.Core
 
         public static float GetBodyOffset(TBody body)
         {
-            if (body == null) return 0f;
+            if (body == null || Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
+                return 0f;
+
             if (BodyOffsets.TryGetValue(body, out var offset))
             {
                 if (float.IsNaN(offset) || float.IsInfinity(offset))
@@ -36,6 +38,9 @@ namespace COM3D2.Highheel.Plugin.Core
         public static float GetSnityouOutScale(TBody body)
         {
             if (body == null) return 1f;
+            if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
+                return body.bonemorph.SnityouOutScale;
+
             if (BodyOffsets.TryGetValue(body, out var offset) && offset != 0)
             {
                 // Calculate thigh distance
@@ -70,6 +75,11 @@ namespace COM3D2.Highheel.Plugin.Core
         public static void SetBodyOffset(TBody body, float offset)
         {
             if (body != null) BodyOffsets[body] = offset;
+        }
+
+        public static void Remove(TBody body)
+        {
+            if (body != null) BodyOffsets.Remove(body);
         }
 
         public static void Clean()

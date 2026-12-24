@@ -36,23 +36,28 @@ namespace COM3D2.Highheel.Plugin.Core
 
             ToesL = new[]
             {
-                CMT.SearchObjName(FootL, "Bip01 L Toe0"),
-                CMT.SearchObjName(ToeL0, "Bip01 L Toe01"),
-                CMT.SearchObjName(FootL, "Bip01 L Toe1"),
-                CMT.SearchObjName(ToeL1, "Bip01 L Toe11"),
-                CMT.SearchObjName(FootL, "Bip01 L Toe2"),
-                CMT.SearchObjName(ToeL2, "Bip01 L Toe21")
+                SearchBone(FootL, "Bip01 L Toe0"),
+                SearchBone(ToeL0, "Bip01 L Toe01"),
+                SearchBone(FootL, "Bip01 L Toe1"),
+                SearchBone(ToeL1, "Bip01 L Toe11"),
+                SearchBone(FootL, "Bip01 L Toe2"),
+                SearchBone(ToeL2, "Bip01 L Toe21")
             };
 
             ToesR = new[]
             {
-                CMT.SearchObjName(FootR, "Bip01 R Toe0"),
-                CMT.SearchObjName(ToeR0, "Bip01 R Toe01"),
-                CMT.SearchObjName(FootR, "Bip01 R Toe1"),
-                CMT.SearchObjName(ToeR1, "Bip01 R Toe11"),
-                CMT.SearchObjName(FootR, "Bip01 R Toe2"),
-                CMT.SearchObjName(ToeR2, "Bip01 R Toe21")
+                SearchBone(FootR, "Bip01 R Toe0"),
+                SearchBone(ToeR0, "Bip01 R Toe01"),
+                SearchBone(FootR, "Bip01 R Toe1"),
+                SearchBone(ToeR1, "Bip01 R Toe11"),
+                SearchBone(FootR, "Bip01 R Toe2"),
+                SearchBone(ToeR2, "Bip01 R Toe21")
             };
+        }
+
+        private static Transform SearchBone(Transform root, string name)
+        {
+            return root ? CMT.SearchObjName(root, name) : null;
         }
 
         public void Deconstruct(

@@ -32,6 +32,29 @@ namespace COM3D2.Highheel.Plugin.Core
         }
 
         private static readonly Dictionary<HandFootIKCtrl, FootState> FootStates = new();
+        private static readonly Dictionary<Maid, bool> SavedHighHeelOffsetOn = new();
+
+        internal static bool GetOriginalHighHeelOffsetOn(Maid maid)
+        {
+            if (maid == null)
+                return false;
+
+            return SavedHighHeelOffsetOn.TryGetValue(maid, out var original)
+                ? original
+                : maid.isHighHeelOffsetOn;
+        }
+
+        internal static void ForgetMaid(Maid maid)
+        {
+            if (maid != null)
+                SavedHighHeelOffsetOn.Remove(maid);
+        }
+
+        internal static void Reset()
+        {
+            SavedHighHeelOffsetOn.Clear();
+            FootStates.Clear();
+        }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(TBodySkin), nameof(TBodySkin.Load),
@@ -49,7 +72,7 @@ namespace COM3D2.Highheel.Plugin.Core
 
             // 只有认出了 hhmod_ 配置的鞋子才强制标成高跟鞋，其余保持游戏自己的判断
             // Only shoes we recognised get forced to hiheel, everything else keeps the game's verdict
-            if (Hooks.ShoeConfigs.ContainsKey(__instance.body))
+            if (__instance.SlotId == TBody.SlotID.shoes && Hooks.ShoeConfigs.ContainsKey(__instance.body))
                 __instance.m_isHiheel = true;
         }
 
@@ -60,19 +83,21 @@ namespace COM3D2.Highheel.Plugin.Core
             if (Plugin.Instance == null)
                 return;
 
-            var body = __instance.myIKMgr != null ? __instance.myIKMgr.body : null;
-            if (body == null)
-                return;
-
             if (!FootStates.TryGetValue(__instance, out var state))
             {
                 state = new FootState();
                 FootStates[__instance] = state;
             }
 
-            var config = Hooks.GetActiveConfig(body);
-            state.ShouldApply = config != null;
+            state.ShouldApply = false;
             state.HasToeSnapshot = false;
+
+            var body = __instance.myIKMgr != null ? __instance.myIKMgr.body : null;
+            if (body == null)
+                return;
+
+            var config = Plugin.Instance.Configuration.Enabled.Value ? Hooks.GetActiveConfig(body) : null;
+            state.ShouldApply = config != null;
             if (!state.ShouldApply)
                 return;
 
@@ -97,7 +122,10 @@ namespace COM3D2.Highheel.Plugin.Core
                 var toes = __instance.isLeft ? transforms.ToesL : transforms.ToesR;
                 state.Toes ??= new Vector3[6];
                 for (var i = 0; i < 6; i++)
-                    state.Toes[i] = toes[i].localEulerAngles;
+                {
+                    if (toes[i] != null)
+                        state.Toes[i] = toes[i].localEulerAngles;
+                }
                 state.HasToeSnapshot = true;
             }
         }
@@ -109,7 +137,9 @@ namespace COM3D2.Highheel.Plugin.Core
             if (!FootStates.TryGetValue(__instance, out var state) || !state.ShouldApply)
                 return;
 
-            var body = __instance.myIKMgr.body;
+            var body = __instance.myIKMgr != null ? __instance.myIKMgr.body : null;
+            if (body == null)
+                return;
             var config = Hooks.GetActiveConfig(body);
             if (config == null)
                 return;
@@ -142,7 +172,10 @@ namespace COM3D2.Highheel.Plugin.Core
             {
                 var toes = left ? toeTransforms.ToesL : toeTransforms.ToesR;
                 for (var i = 0; i < 6; i++)
-                    toes[i].localEulerAngles = state.Toes[i];
+                {
+                    if (toes[i] != null)
+                        toes[i].localEulerAngles = state.Toes[i];
+                }
             }
         }
 
@@ -150,12 +183,29 @@ namespace COM3D2.Highheel.Plugin.Core
         [HarmonyPatch(typeof(Maid), "OffsetUpdate")]
         public static void BeforeOffsetUpdate(Maid __instance)
         {
-            if (Plugin.Instance == null || __instance.body0 == null)
+            if (__instance == null)
                 return;
 
-            // 有 hhmod 配置时离地由插件按配置算，关掉官方的固定 0.03 补偿，避免两笔叠加
-            // With an hhmod config the plugin owns the offset, so switch the official 0.03 off
-            // instead of stacking both
+            if (__instance.boMAN)
+            {
+                ManOffsetSync.BeforeManOffset(__instance);
+                return;
+            }
+
+            // 先撤销上次插件写入的局部偏移，防止旧素体在 boOffsetY == false 时跨帧累加
+            // Suspend any previous plugin offset so legacy bodies with boOffsetY == false never drift
+            ManOffsetSync.SuspendMaidOffset25(__instance);
+
+            if (!SavedHighHeelOffsetOn.ContainsKey(__instance))
+                SavedHighHeelOffsetOn[__instance] = __instance.isHighHeelOffsetOn;
+
+            if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value || __instance.body0 == null)
+                return;
+
+            // 有 hhmod 配置时离地由插件按配置和姿态衰减算，临时关掉官方的固定 0.03 补偿并在 Postfix 还原，
+            // 既避免两笔叠加，也不破坏游戏脚本原本的 highheeloffsetoff 状态。
+            // With an hhmod config the plugin owns the offset, so temporarily suppress the official 0.03
+            // and restore the flag in Postfix without stacking or losing the script's original state.
             if (Hooks.GetActiveConfig(__instance.body0) != null)
                 __instance.isHighHeelOffsetOn = false;
         }
@@ -164,28 +214,28 @@ namespace COM3D2.Highheel.Plugin.Core
         [HarmonyPatch(typeof(Maid), "OffsetUpdate")]
         public static void AfterOffsetUpdate(Maid __instance)
         {
-            if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
+            if (__instance == null)
                 return;
 
-            var body = __instance.body0;
-            if (body == null)
-                return;
-
-            var config = Hooks.GetActiveConfig(body);
-            if (config == null)
-                return;
-
-            var offset = Plugin.Instance.BodyOffsets.GetBodyOffsetForScene(
-                Hooks.currentSceneName, PluginConfig.EnableGlobalPreSceneOffsetSettings.Value, config);
-
-            if (float.IsNaN(offset) || float.IsInfinity(offset))
+            if (__instance.boMAN)
             {
-                Utility.LogWaringWithThrottle("Offset contains NaN or Infinity in COM3D2.5 OffsetUpdate.");
+                ManOffsetSync.AfterManOffset(__instance);
                 return;
             }
 
-            if (offset != 0f)
-                __instance.AddPosOffset(Vector3.up * offset);
+            var originalHighHeelOffsetOn = __instance.isHighHeelOffsetOn;
+            if (SavedHighHeelOffsetOn.TryGetValue(__instance, out var saved))
+            {
+                originalHighHeelOffsetOn = saved;
+                __instance.isHighHeelOffsetOn = saved;
+                SavedHighHeelOffsetOn.Remove(__instance);
+            }
+
+            if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
+                return;
+
+            var lift = ManOffsetSync.ComputeMaidLift(__instance, originalHighHeelOffsetOn);
+            ManOffsetSync.ApplyMaidOffset25(__instance, lift);
         }
     }
 }

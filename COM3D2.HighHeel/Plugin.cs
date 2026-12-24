@@ -103,12 +103,19 @@ namespace COM3D2.Highheel.Plugin
 
         private void Update()
         {
+            ManOffsetSync.BeginFrame();
+
             if (Configuration.UIShortcut.Value.IsUp())
             {
                 ToggleGUI();
             }
 
             mainWindow.Update();
+        }
+
+        private void OnDisable()
+        {
+            ManOffsetSync.Reset();
         }
 
         private void OnGUI()
@@ -144,6 +151,8 @@ namespace COM3D2.Highheel.Plugin
 
         private static Dictionary<string, ShoeConfig> LoadShoeDatabase()
         {
+            Hooks.ClearToeAngleCache();
+
             var database = new Dictionary<string, ShoeConfig>(
                 StringComparer.OrdinalIgnoreCase
             );

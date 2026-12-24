@@ -15,6 +15,8 @@ namespace COM3D2.Highheel.Plugin.Core
 #endif
         internal static readonly Dictionary<TBody, MaidTransforms> MaidTransforms = new();
         internal static readonly Dictionary<TBody, string> ShoeConfigs = new();
+        private static readonly Dictionary<ShoeConfig, List<IndividualAngles>> LeftToeAngleCache = new();
+        private static readonly Dictionary<ShoeConfig, List<IndividualAngles>> RightToeAngleCache = new();
         internal static string currentSceneName;
 
         // Subscribe to scene loaded event to update the cached scene index
@@ -23,8 +25,15 @@ namespace COM3D2.Highheel.Plugin.Core
             SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
+        internal static void ClearToeAngleCache()
+        {
+            LeftToeAngleCache.Clear();
+            RightToeAngleCache.Clear();
+        }
+
         private static void OnSceneLoaded(Scene scene, LoadSceneMode sceneMode)
         {
+            ManOffsetSync.Reset();
             currentSceneName = scene.name;
         }
 
@@ -43,6 +52,8 @@ namespace COM3D2.Highheel.Plugin.Core
 
             if (__instance.body == null || __instance.obj == null)
                 return;
+
+            ManOffsetSync.OnShoeChanged(__instance.body);
 
             if (ShoeConfigs.ContainsKey(__instance.body))
             {
@@ -87,50 +98,28 @@ namespace COM3D2.Highheel.Plugin.Core
         {
             HandleShoeLoaded(__instance);
         }
+#endif
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(TBody), "LateUpdate")]
         public static void LateUpdate(TBody __instance)
         {
+            ManOffsetSync.Tick();
+
+#if COM3D2
             if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
                 return;
 
             // no need to check !__instance.isLoadedBody because original method will check it
             // but we are now Prefixing, so we check it
-            if (!__instance.isLoadedBody)
-            {
+            if (!__instance.isLoadedBody || __instance.boMAN)
                 return;
-            }
 
-            if (!__instance.boMAN)
-            {
-                ProcessMaid(__instance);
-            }
-            else if (PluginConfig.UseManOffset.Value)
-            {
-                ProcessMan(__instance);
-            }
+            ProcessMaid(__instance);
+#endif
         }
 
-        private static void ProcessMan(TBody __instance)
-        {
-            var offset = Plugin.Instance.BodyOffsets.GetManBodyOffsetForScene(currentSceneName, PluginConfig.EnableGlobalPreSceneOffsetSettings.Value);
-
-            if (float.IsNaN(offset) || float.IsInfinity(offset))
-            {
-                Utility.LogWaringWithThrottle("Offset contains NaN or Infinity in ProcessMan.");
-                return;
-            }
-
-            var manBody = __instance.GetBone("ManBip");
-            if (manBody != null)
-            {
-                manBody.Translate(Vector3.up * offset, Space.World);
-                __instance.SkinMeshUpdate();
-            }
-        }
-
-
+#if COM3D2
         private static void ProcessMaid(TBody __instance)
         {
             if (!__instance.GetSlotVisible(TBody.SlotID.shoes) || (!Plugin.IsDance && !__instance.GetAnimation().isPlaying))
@@ -192,19 +181,6 @@ namespace COM3D2.Highheel.Plugin.Core
                 return;
             }
 
-            var offset = Plugin.Instance.BodyOffsets.GetBodyOffsetForScene(currentSceneName, PluginConfig.EnableGlobalPreSceneOffsetSettings.Value, config);
-
-            if (float.IsNaN(offset) || float.IsInfinity(offset))
-            {
-                Utility.LogWaringWithThrottle("Offset contains NaN or Infinity in ApplyTransformations.");
-                return;
-            }
-
-            if (offset != 0)
-            {
-                HighHeelBodyOffset.SetBodyOffset(__instance, offset);
-            }
-
             RotateFoot(transforms.FootL, config.FootLAngle, config.FootLMax);
             RotateFoot(transforms.FootR, config.FootRAngle, config.FootRMax);
 
@@ -244,8 +220,17 @@ namespace COM3D2.Highheel.Plugin.Core
 
         internal static List<IndividualAngles> GetIndividualAngles(ShoeConfig config, string side)
         {
+            var useCache = Plugin.Instance == null || !Plugin.Instance.EditMode;
+            if (useCache)
+            {
+                var cache = side == "L" ? LeftToeAngleCache : side == "R" ? RightToeAngleCache : null;
+                if (cache != null && cache.TryGetValue(config, out var cached))
+                    return cached;
+            }
+
+            List<IndividualAngles> angles;
             if (side == "L")
-                return new List<IndividualAngles>
+                angles = new List<IndividualAngles>
                 {
                     new(config.ToeL0AngleX, config.ToeL0AngleY, config.ToeL0AngleZ, "toeL0"),
                     new(config.ToeL01AngleX, config.ToeL01AngleY, config.ToeL01AngleZ, "toeL01"),
@@ -254,8 +239,8 @@ namespace COM3D2.Highheel.Plugin.Core
                     new(config.ToeL2AngleX, config.ToeL2AngleY, config.ToeL2AngleZ, "toeL2"),
                     new(config.ToeL21AngleX, config.ToeL21AngleY, config.ToeL21AngleZ, "toeL21")
                 };
-            if (side == "R")
-                return new List<IndividualAngles>
+            else if (side == "R")
+                angles = new List<IndividualAngles>
                 {
                     new(config.ToeR0AngleX, config.ToeR0AngleY, config.ToeR0AngleZ, "toeR0"),
                     new(config.ToeR01AngleX, config.ToeR01AngleY, config.ToeR01AngleZ, "toeR01"),
@@ -264,8 +249,18 @@ namespace COM3D2.Highheel.Plugin.Core
                     new(config.ToeR2AngleX, config.ToeR2AngleY, config.ToeR2AngleZ, "toeR2"),
                     new(config.ToeR21AngleX, config.ToeR21AngleY, config.ToeR21AngleZ, "toeR21")
                 };
+            else
+                angles = new List<IndividualAngles>(); // return an empty list if the side is neither L nor R
 
-            return new List<IndividualAngles>(); // return an empty list if the side is neither L nor R
+            if (useCache)
+            {
+                if (side == "L")
+                    LeftToeAngleCache[config] = angles;
+                else if (side == "R")
+                    RightToeAngleCache[config] = angles;
+            }
+
+            return angles;
         }
 
 #if COM3D2
@@ -288,9 +283,11 @@ namespace COM3D2.Highheel.Plugin.Core
         internal static void RotateToesIndividual(IList<Transform> toes, List<IndividualAngles> individualAngles,
             bool left)
         {
-            var inverse = left ? 1f : -1f;
             for (var i = 0; i < 6; i++)
             {
+                if (toes[i] == null)
+                    continue;
+
                 var thisToeAngles = individualAngles[i];
                 var rotation = toes[i].localRotation.eulerAngles;
                 rotation.x = thisToeAngles.x;
@@ -362,6 +359,7 @@ namespace COM3D2.Highheel.Plugin.Core
             if (Plugin.Instance == null)
                 return;
 
+            ManOffsetSync.OnShoeChanged(__instance.body);
             if (ShoeConfigs.ContainsKey(__instance.body))
                 ShoeConfigs.Remove(__instance.body);
         }
@@ -370,7 +368,8 @@ namespace COM3D2.Highheel.Plugin.Core
         [HarmonyPatch(typeof(Maid), nameof(Maid.Uninit))]
         public static void OnMaidUninit(Maid __instance)
         {
-            if (!__instance.body0.isLoadedBody)
+            ManOffsetSync.Forget(__instance);
+            if (__instance.body0 == null || !__instance.body0.isLoadedBody)
                 return;
 
             OnMaidBodyDestroy(__instance.body0);
@@ -380,10 +379,58 @@ namespace COM3D2.Highheel.Plugin.Core
         [HarmonyPatch(typeof(TBody), "OnDestroy")]
         public static void OnMaidBodyDestroy(TBody __instance)
         {
+            ManOffsetSync.DestroyBody(__instance);
+#if COM3D2
+            HighHeelBodyOffset.Remove(__instance);
+#endif
             if (MaidTransforms.ContainsKey(__instance))
                 MaidTransforms.Remove(__instance);
             if (ShoeConfigs.ContainsKey(__instance))
                 ShoeConfigs.Remove(__instance);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(CharacterMgr), nameof(CharacterMgr.SetManOffsetPos),
+            typeof(Maid), typeof(Maid), typeof(int), typeof(bool),
+            typeof(CharacterMgr.CharaPer), typeof(CharacterMgr.PenisPer))]
+        public static void OnSetManOffsetPos(Maid __0, Maid __1)
+        {
+            ManOffsetSync.Bind(__0, __1);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(string))]
+        public static void OnSetMainManByGuid(MotionKagManager __instance)
+        {
+            ManOffsetSync.ClearSlotBinding(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(Maid))]
+        public static void OnSetMainManByMaid(MotionKagManager __instance)
+        {
+            ManOffsetSync.ClearSlotBinding(__instance);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(CharacterMgr), nameof(CharacterMgr.Deactivate), typeof(int), typeof(bool))]
+        public static void OnCharacterDeactivate(CharacterMgr __instance, int __0, bool __1)
+        {
+            ManOffsetSync.Deactivate(__instance, __0, __1);
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(CharacterMgr), nameof(CharacterMgr.ResetCharaPosAll))]
+        public static void OnResetCharaPosAll()
+        {
+            ManOffsetSync.Reset();
+        }
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(ScriptManager), nameof(ScriptManager.StopMotionScript))]
+        public static void OnStopMotionScript()
+        {
+            ManOffsetSync.Reset();
         }
 
 

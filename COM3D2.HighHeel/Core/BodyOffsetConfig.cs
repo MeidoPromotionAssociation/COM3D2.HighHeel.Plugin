@@ -24,6 +24,8 @@ namespace COM3D2.Highheel.Plugin.Core
         {
             try
             {
+                var scene = currentSceneName ?? string.Empty;
+
                 // If in edit mode, use this value directly, since there is a GUI
                 if (Plugin.Instance.EditMode)
                 {
@@ -33,7 +35,7 @@ namespace COM3D2.Highheel.Plugin.Core
                     lock (_lock)
                     {
                         if (config?.PerSceneBodyOffsets != null &&
-                            config.PerSceneBodyOffsets.TryGetValue(currentSceneName, out var sceneOffset))
+                            config.PerSceneBodyOffsets.TryGetValue(scene, out var sceneOffset))
                             return sceneOffset;
                     }
                     return config.BodyOffset;
@@ -43,7 +45,7 @@ namespace COM3D2.Highheel.Plugin.Core
                 {
                     lock (_lock)
                     {
-                        if (PerSceneBodyOffsets != null && PerSceneBodyOffsets.TryGetValue(currentSceneName, out var offset))
+                        if (PerSceneBodyOffsets != null && PerSceneBodyOffsets.TryGetValue(scene, out var offset))
                         {
                             return offset;
                         }
@@ -59,7 +61,7 @@ namespace COM3D2.Highheel.Plugin.Core
                     }
                     lock (_lock)
                     {
-                        if (config.PerSceneBodyOffsets != null && config.PerSceneBodyOffsets.TryGetValue(currentSceneName, out var offset))
+                        if (config.PerSceneBodyOffsets != null && config.PerSceneBodyOffsets.TryGetValue(scene, out var offset))
                         {
                             return offset;
                         }
@@ -77,8 +79,15 @@ namespace COM3D2.Highheel.Plugin.Core
 
         public float GetManBodyOffsetForScene(string currentSceneName, bool isGlobal)
         {
+            return GetManBodyOffsetForScene(currentSceneName, isGlobal, null);
+        }
+
+        public float GetManBodyOffsetForScene(string currentSceneName, bool isGlobal, TBody partnerBody)
+        {
             try
             {
+                var scene = currentSceneName ?? string.Empty;
+
                 // If in edit mode, use this value directly, since there is a GUI
                 if (Plugin.Instance.EditMode)
                 {
@@ -88,7 +97,7 @@ namespace COM3D2.Highheel.Plugin.Core
                     lock (_lock)
                     {
                         if (editConfig?.PerSceneManBodyOffsets != null &&
-                            editConfig.PerSceneManBodyOffsets.TryGetValue(currentSceneName, out var sceneOffset))
+                            editConfig.PerSceneManBodyOffsets.TryGetValue(scene, out var sceneOffset))
                             return sceneOffset;
                     }
                     return editConfig.ManBodyOffset;
@@ -99,30 +108,31 @@ namespace COM3D2.Highheel.Plugin.Core
                     lock (_lock)
                     {
                         if (PerSceneManBodyOffsets != null &&
-                            PerSceneManBodyOffsets.TryGetValue(currentSceneName, out var offset))
+                            PerSceneManBodyOffsets.TryGetValue(scene, out var offset))
                             return offset;
                     }
                     return DefaultManBodyOffset;
                 }
                 else
                 {
-                    // I don't know if it's possible to know man is doing something to a maid, so instead we use the value from maid0's shoe configuration
-                    var maid0 = GameMain.Instance.CharacterMgr.GetMaid(0);
-                    if (maid0 == null || maid0.body0 == null)
+                    var targetBody = partnerBody;
+                    if (targetBody == null)
                     {
-                        Utility.LogWaringWithThrottle("maid0 or maid0.body0 is null. Returning default offset.");
-                        return DefaultManBodyOffset;
+                        var maid0 = GameMain.Instance?.CharacterMgr?.GetMaid(0);
+                        targetBody = maid0 != null ? maid0.body0 : null;
                     }
 
-                    var config = Hooks.GetConfig(maid0.body0);
-                    if (config == null)
-                    {
-                        Utility.LogWaringWithThrottle("maid0 ShoesConfig is null. Returning default man body offset.");
+                    if (targetBody == null || !targetBody.GetSlotVisible(TBody.SlotID.shoes))
                         return DefaultManBodyOffset;
-                    }
+
+                    var config = Hooks.GetConfig(targetBody);
+                    if (config == null)
+                        return DefaultManBodyOffset;
+
                     lock (_lock)
                     {
-                        if (config.PerSceneManBodyOffsets != null && config.PerSceneManBodyOffsets.TryGetValue(currentSceneName, out var offset))
+                        if (config.PerSceneManBodyOffsets != null &&
+                            config.PerSceneManBodyOffsets.TryGetValue(scene, out var offset))
                         {
                             return offset;
                         }

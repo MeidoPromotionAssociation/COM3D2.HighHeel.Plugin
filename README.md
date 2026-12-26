@@ -85,9 +85,14 @@ EnableGlobalPreSceneOffsetSettings = true
 
 ## If true, applies offset for men; otherwise, no offset is applied to men. This is for aligning men with maids in yotogi scenes (offset adjusts ground clearance).
 # Setting type: Boolean
-# Default value: true
+# Default value: false
 UseManOffset = true
 ```
+
+Set `UseManOffset = true` to enable male height adjustment. The editor shows **Auto** for a zero male offset and **Manual** for a nonzero value. A scene override takes precedence over the default, including an explicit zero.
+
+Each man follows the linked maid with the largest current lift after pose adjustment. Several men can follow the same maid. Links come from motion scripts and position settings, plus active body IK targets in either direction on COM3D2.5. Manual mode uses the selected maid's pose and the configured male offset.
+
 ### GlobalBodyOffset.json
 If `EnableGlobalPreSceneOffsetSettings` in `Configuration.cfg` is set to true, this file's offset settings are used.
 
@@ -595,10 +600,13 @@ EnableGlobalPreSceneOffsetSettings = true
 
 ## 如果为 true，则男人也会添加 offset，否则不对男人进行 offset。这是为了在 yotogi 中将男人与女仆对齐（offset 用于调整离地高度））
 # 设置类型：布尔值
-# 默认值：true
+# 默认值：false
 UseManOffset = true
 ```
 
+设置 `UseManOffset = true` 可启用男性高度同步。编辑窗口中，男性偏移为 0 时显示 **Auto**，非零时显示 **Manual**。当前场景的设置优先于默认值，场景值填 0 可以单独切回自动模式。
+
+每名男性独立跟随关联女仆中经过姿态衰减后实际抬升最高的一位，多名男性可以跟随同一位女仆。关联来自动作脚本和位置设置，COM3D2.5 还会检查双方正在生效的身体 IK 目标。手动模式使用选中女仆对应的男性偏移配置，并保留姿态衰减。
 
 ### GlobalBodyOffset.json
 如果 Configuration.cfg 中的 EnableGlobalPreSceneOffsetSettings = true

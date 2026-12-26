@@ -13,18 +13,22 @@ namespace COM3D2.Highheel.Plugin.UI
         private const float EditModeHeight = 680f;
         private const float TitlebarOnlyHeight = 55f;
 
-        private static readonly GUILayoutOption NoExpand = GUILayout.ExpandWidth(false);
-        private static readonly GUILayoutOption ConfigNameLayout = GUILayout.Width(160f);
+        // net35 emits a fresh array even for an empty params argument.
+        internal static readonly GUILayoutOption[] NoOptions = new GUILayoutOption[0];
+        private static readonly GUILayoutOption[] NoExpand = { GUILayout.ExpandWidth(false) };
+        private static readonly GUILayoutOption[] ConfigNameLayout = { GUILayout.Width(160f) };
 
         private static readonly GUIContent EnabledLabel = new(Plugin.PluginString);
         private static readonly GUIContent CloseLabel = new("x");
         private static readonly GUIContent ReloadLabel = new("Reload");
         private static readonly GUIContent EditModeLabel = new("Edit Mode");
+        private static readonly GUIContent ManSyncOffLabel = new("Man sync off (UseManOffset = false)");
         private static readonly GUIContent ConfigPrefixLabel = new("hhmod_");
         private static readonly GUIContent ImportLabel = new("Import");
         private static readonly GUIContent ExportLabel = new("Export");
         private static readonly GUIContent ClearSceneLabel = new("Clear offsets for this scene");
-        private readonly GUIContent sceneLabel = new();
+        private readonly GUIContent sceneLabel = new("Current scene: (not loaded yet)");
+        private readonly GUI.WindowFunction drawWindow;
 
         private readonly Dictionary<ShoeConfig.ShoeConfigParameter, NumberInput> inputs = new();
 
@@ -40,6 +44,7 @@ namespace COM3D2.Highheel.Plugin.UI
 
         public MainWindow()
         {
+            drawWindow = GuiFunc;
             editModeConfig = Plugin.Instance!.EditModeConfig;
 
             inputs[ShoeConfig.ShoeConfigParameter.BodyOffset] = new NumberInput("Body Offset", editModeConfig.BodyOffset);
@@ -179,6 +184,12 @@ namespace COM3D2.Highheel.Plugin.UI
             inputs[ShoeConfig.ShoeConfigParameter.ToeR21AngleZ] = new NumberInput("Toe R 21 Angle Z", editModeConfig.ToeR21AngleZ);
             inputs[ShoeConfig.ShoeConfigParameter.ToeR21AngleZ].InputChangeEvent += (_, a) => editModeConfig.ToeR21AngleZ = a.Value;
 
+            foreach (var pair in inputs)
+            {
+                if (pair.Key >= ShoeConfig.ShoeConfigParameter.ToeL0AngleX &&
+                    pair.Key <= ShoeConfig.ShoeConfigParameter.ToeR21AngleZ)
+                    pair.Value.InputChangeEvent += (_, _) => Hooks.InvalidateToeAngles(editModeConfig);
+            }
         }
 
         private GUIStyle WindowStyle => windowStyle ??= new GUIStyle(GUI.skin.box);
@@ -314,6 +325,9 @@ namespace COM3D2.Highheel.Plugin.UI
             if (scene != lastSceneName)
             {
                 lastSceneName = scene;
+                sceneLabel.text = string.IsNullOrEmpty(scene)
+                    ? "Current scene: (not loaded yet)"
+                    : $"Current scene: {scene}";
                 RefreshSceneInputs();
             }
 
@@ -340,7 +354,7 @@ namespace COM3D2.Highheel.Plugin.UI
             windowRect.x = Mathf.Clamp(windowRect.x, -windowRect.width + 20, Screen.width - 20);
             windowRect.y = Mathf.Clamp(windowRect.y, -windowRect.height + 20, Screen.height - 20);
 
-            windowRect = GUILayout.Window(WindowId, windowRect, GuiFunc, string.Empty, WindowStyle);
+            windowRect = GUILayout.Window(WindowId, windowRect, drawWindow, string.Empty, WindowStyle, NoOptions);
         }
 
         private void GuiFunc(int windowId)
@@ -356,11 +370,11 @@ namespace COM3D2.Highheel.Plugin.UI
         {
             var plugin = Plugin.Instance!;
 
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(NoOptions);
 
             var configPluginEnabled = plugin.Configuration.Enabled.Value;
 
-            var pluginEnabled = GUILayout.Toggle(configPluginEnabled, EnabledLabel);
+            var pluginEnabled = GUILayout.Toggle(configPluginEnabled, EnabledLabel, NoOptions);
 
             if (pluginEnabled != configPluginEnabled)
             {
@@ -370,7 +384,7 @@ namespace COM3D2.Highheel.Plugin.UI
 
             GUI.enabled = pluginEnabled;
 
-            if (GUILayout.Button(ReloadLabel)) ReloadEvent?.Invoke(this, EventArgs.Empty);
+            if (GUILayout.Button(ReloadLabel, NoOptions)) ReloadEvent?.Invoke(this, EventArgs.Empty);
 
             GUILayout.FlexibleSpace();
 
@@ -387,24 +401,30 @@ namespace COM3D2.Highheel.Plugin.UI
 
             GUI.enabled = plugin.Configuration.Enabled.Value;
 
-            plugin.EditMode = GUILayout.Toggle(plugin.EditMode, EditModeLabel);
+            plugin.EditMode = GUILayout.Toggle(plugin.EditMode, EditModeLabel, NoOptions);
 
             if (!plugin.EditMode) return;
 
-            scrollPos = GUILayout.BeginScrollView(scrollPos);
+            scrollPos = GUILayout.BeginScrollView(scrollPos, NoOptions);
 
-            sceneLabel.text = string.IsNullOrEmpty(CurrentScene)
-                ? "Current scene: (not loaded yet)"
-                : $"Current scene: {CurrentScene}";
+            if (!PluginConfig.UseManOffset.Value)
+                GUILayout.Label(ManSyncOffLabel, NoOptions);
 
             foreach (var pair in inputs)
             {
                 // 在逐场景输入框前面标出当前场景，免得对着错误的场景调
                 // Label the per-scene fields with the current scene so they cannot be edited blindly
                 if (pair.Key == ShoeConfig.ShoeConfigParameter.SceneBodyOffset)
-                    GUILayout.Label(sceneLabel);
+                    GUILayout.Label(sceneLabel, NoOptions);
 
-                pair.Value.Draw();
+                if (pair.Key == ShoeConfig.ShoeConfigParameter.ManBodyOffset)
+                    pair.Value.Draw(ManOffsetSync.IsManual(editModeConfig.ManBodyOffset)
+                        ? "Man Body Offset (Manual)" : "Man Body Offset (Auto)");
+                else if (pair.Key == ShoeConfig.ShoeConfigParameter.SceneManBodyOffset)
+                    pair.Value.Draw(ManOffsetSync.IsManual(GetSceneManBodyOffset(editModeConfig))
+                        ? "Man Offset (this scene, Manual)" : "Man Offset (this scene, Auto)");
+                else
+                    pair.Value.Draw();
             }
 
             GUILayout.EndScrollView();
@@ -413,9 +433,9 @@ namespace COM3D2.Highheel.Plugin.UI
 
             // 逐场景覆盖一旦写进去就没法通过输入框删掉，给一个显式的清除入口
             // A per-scene override cannot be removed from a number field, so offer an explicit clear
-            if (GUILayout.Button(ClearSceneLabel)) ClearSceneOverrides();
+            if (GUILayout.Button(ClearSceneLabel, NoOptions)) ClearSceneOverrides();
 
-            GUILayout.BeginHorizontal();
+            GUILayout.BeginHorizontal(NoOptions);
 
             GUILayout.Label(ConfigPrefixLabel, NoExpand);
 

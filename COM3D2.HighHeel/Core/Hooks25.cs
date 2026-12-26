@@ -261,10 +261,12 @@ namespace COM3D2.Highheel.Plugin.Core
             if (hasPendingLift)
                 PendingMaidLifts.Remove(__instance);
 
-            if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
+            if (Plugin.Instance == null)
                 return;
 
-            ManOffsetSync.ApplyMaidOffset25(__instance, hasPendingLift ? lift : 0f);
+            // Clear the cached lift as well as the transform when the plugin is disabled.
+            ManOffsetSync.ApplyMaidOffset25(__instance,
+                hasPendingLift && Plugin.Instance.Configuration.Enabled.Value ? lift : 0f);
         }
     }
 }

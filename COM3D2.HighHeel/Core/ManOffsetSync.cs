@@ -7,13 +7,13 @@ namespace COM3D2.Highheel.Plugin.Core
     /// <summary>
     /// 负责两件事：
     /// 1. 结合官方骨骼朝向点积与按自身腿长归一化的骨盆-脚高差，计算女仆的姿态衰减系数，避免坐/跪/躺时浮空；
-    /// 2. 通过游戏配对回调维护男主与女仆关系，并在男主自己的偏移更新中同步高度。
+    /// 2. 合并脚本、位置和身体 IK 关联，每名男性跟随关联女仆中实际抬升最高的一位。
     ///    非零 ManBodyOffset 优先使用手动值；为 0 时读取配对女仆当前的抬升。
     ///
     /// Handles two things:
     /// 1. Scales a maid's body offset using the official bone-orientation dot product combined with a
     ///    leg-length-normalized pelvis-to-foot check so sitting/kneeling/lying poses do not float;
-    /// 2. Tracks pairs reported by game callbacks and syncs each man during his own offset update.
+    /// 2. Combines script, position and body IK links and follows the largest lift for each man.
     ///    A non-zero manual ManBodyOffset takes precedence; 0 uses the paired maid's current lift.
     /// </summary>
     internal static class ManOffsetSync
@@ -80,21 +80,34 @@ namespace COM3D2.Highheel.Plugin.Core
             }
         }
 
+        private readonly struct PartnerLink
+        {
+            public readonly MotionKagManager Slot;
+            public readonly Maid Partner;
+
+            public PartnerLink(MotionKagManager slot, Maid partner)
+            {
+                Slot = slot;
+                Partner = partner;
+            }
+        }
+
         private sealed class ManActor
         {
             public Maid Character;
             public Maid Owner;
-            public float Lift;
+            public readonly List<PartnerLink> Links = new();
+#if COM3D25_UNITY_2022
+            public readonly List<Maid> ReverseTargets = new();
+            public Maid DirectTarget;
+            public int LastUpdateFrame = -1;
+#endif
 
             private ReversibleOffset appliedOffset;
 
             public void Apply(Maid source, float y)
             {
-                if (appliedOffset.Apply(Character, y))
-                {
-                    Owner = source;
-                    Lift = y;
-                }
+                Owner = appliedOffset.Apply(Character, y) ? source : null;
             }
 
             public void Suspend()
@@ -111,20 +124,50 @@ namespace COM3D2.Highheel.Plugin.Core
             {
                 appliedOffset.Suspend();
                 Owner = null;
-                Lift = 0f;
             }
 
-            public void Clear()
+            public void RemoveSlot(MotionKagManager slot)
             {
-                Restore();
-                Character = null;
+                for (var i = Links.Count - 1; i >= 0; i--)
+                {
+                    if (!ReferenceEquals(Links[i].Slot, slot))
+                        continue;
+                    if (ReferenceEquals(Links[i].Partner, Owner))
+                        Restore();
+                    Links.RemoveAt(i);
+                }
             }
+
+            public void ForgetMaid(Maid maid)
+            {
+                if (ReferenceEquals(Owner, maid))
+                    Restore();
+                for (var i = Links.Count - 1; i >= 0; i--)
+                    if (ReferenceEquals(Links[i].Partner, maid))
+                        Links.RemoveAt(i);
+#if COM3D25_UNITY_2022
+                ReverseTargets.Remove(maid);
+                if (ReferenceEquals(DirectTarget, maid))
+                    DirectTarget = null;
+#endif
+            }
+
+#if COM3D25_UNITY_2022
+            public bool IsLinked(Maid maid)
+            {
+                if (ReferenceEquals(DirectTarget, maid) || ReverseTargets.Contains(maid))
+                    return true;
+                for (var i = 0; i < Links.Count; i++)
+                    if (ReferenceEquals(Links[i].Partner, maid))
+                        return true;
+                return false;
+            }
+#endif
         }
 
-        private static readonly Dictionary<Maid, Maid> AssignedPartners = new();
         private static readonly Dictionary<Maid, ManActor> ManActors = new();
-        private static readonly List<Maid> StaleKeys = new();
 #if COM3D25_UNITY_2022
+        private static int reverseFrame = -1;
         private static readonly Dictionary<Maid, ReversibleOffset> MaidOffsets25 = new();
         private static readonly Dictionary<Maid, float> MaidLifts25 = new();
 #endif
@@ -170,7 +213,7 @@ namespace COM3D2.Highheel.Plugin.Core
             if (footUp <= 0f)
                 return 0f;
 
-            var upperUp = Mathf.Clamp01(Mathf.Max(-pelvis.right.y, thighL.right.y, thighR.right.y));
+            var upperUp = Mathf.Clamp01(Mathf.Max(-pelvis.right.y, Mathf.Max(thighL.right.y, thighR.right.y)));
             var orientationFactor = footUp * upperUp;
             if (orientationFactor <= 0f)
                 return 0f;
@@ -255,11 +298,12 @@ namespace COM3D2.Highheel.Plugin.Core
         internal static void Reset()
         {
             foreach (var actor in ManActors.Values)
-                actor.Clear();
+                actor.Restore();
             ManActors.Clear();
-            AssignedPartners.Clear();
 #if COM3D25_UNITY_2022
-            RestoreAllMaidOffsets25();
+            reverseFrame = -1;
+            foreach (var offset in MaidOffsets25.Values)
+                offset.Suspend();
             MaidOffsets25.Clear();
             MaidLifts25.Clear();
             Hooks25.Reset();
@@ -276,22 +320,9 @@ namespace COM3D2.Highheel.Plugin.Core
             var character = body.maid;
             if (character)
             {
-                if (ManActors.TryGetValue(character, out var actor))
-                    actor.Restore();
-
-                StaleKeys.Clear();
-                foreach (var pair in AssignedPartners)
-                {
-                    if (ReferenceEquals(pair.Value, character))
-                        StaleKeys.Add(pair.Key);
-                }
-
-                for (var i = 0; i < StaleKeys.Count; i++)
-                {
-                    if (ManActors.TryGetValue(StaleKeys[i], out var affectedActor))
-                        affectedActor.Restore();
-                }
-                StaleKeys.Clear();
+                foreach (var actor in ManActors.Values)
+                    if (ReferenceEquals(actor.Character, character) || ReferenceEquals(actor.Owner, character))
+                        actor.Restore();
             }
 
 #if COM3D25_UNITY_2022
@@ -318,22 +349,12 @@ namespace COM3D2.Highheel.Plugin.Core
 
             if (ManActors.TryGetValue(who, out var ownActor))
             {
-                ownActor.Clear();
+                ownActor.Restore();
                 ManActors.Remove(who);
             }
 
-            StaleKeys.Clear();
-            foreach (var pair in AssignedPartners)
-            {
-                if (ReferenceEquals(pair.Key, who) || ReferenceEquals(pair.Value, who))
-                    StaleKeys.Add(pair.Key);
-            }
-            for (var i = 0; i < StaleKeys.Count; i++)
-            {
-                if (ManActors.TryGetValue(StaleKeys[i], out var actor))
-                    actor.Restore();
-                AssignedPartners.Remove(StaleKeys[i]);
-            }
+            foreach (var actor in ManActors.Values)
+                actor.ForgetMaid(who);
 
 #if COM3D25_UNITY_2022
             RestoreMaidOffset25(who);
@@ -344,8 +365,6 @@ namespace COM3D2.Highheel.Plugin.Core
             if (who && who.body0)
                 HighHeelBodyOffset.SetBodyOffset(who.body0, 0f);
 #endif
-
-            StaleKeys.Clear();
         }
 
         internal static void Deactivate(CharacterMgr mgr, int index, bool isMan)
@@ -358,28 +377,32 @@ namespace COM3D2.Highheel.Plugin.Core
                 Forget(isMan ? mgr.GetMan(index) : mgr.GetMaid(index));
         }
 
-        internal static void Bind(Maid man, Maid woman)
+        internal static void Bind(Maid man, Maid woman, MotionKagManager slot = null)
         {
             if (!man || !man.boMAN)
                 return;
 
-            if (woman && !woman.boMAN)
+            var actor = GetOrCreateActor(man);
+            if (!woman || woman.boMAN)
             {
-                AssignedPartners[man] = woman;
-                GetOrCreateActor(man).Restore();
+                actor.RemoveSlot(slot);
+                return;
             }
-            else
-            {
-                if (ManActors.TryGetValue(man, out var actor))
-                    actor.Restore();
-                AssignedPartners.Remove(man);
-            }
+            var links = actor.Links;
+            for (var i = 0; i < links.Count; i++)
+                if (ReferenceEquals(links[i].Slot, slot) && ReferenceEquals(links[i].Partner, woman))
+                    return;
+            links.Add(new PartnerLink(slot, woman));
         }
 
-        internal static void ClearSlotBinding(MotionKagManager slot)
+        // A slot may replace either character during LoadScriptFile. Never detach other slots
+        // belonging to the same man, or other men sharing this maid.
+        internal static void RefreshSlot(MotionKagManager slot)
         {
-            if (slot != null && slot.main_man)
-                Bind(slot.main_man, null);
+            foreach (var actor in ManActors.Values)
+                actor.RemoveSlot(slot);
+            if (slot.main_maid && !slot.main_maid.boMAN)
+                Bind(slot.main_man, slot.main_maid, slot);
         }
 
         private static ManActor GetOrCreateActor(Maid man)
@@ -431,6 +454,7 @@ namespace COM3D2.Highheel.Plugin.Core
             if (!maid || maid.boMAN)
                 return;
 
+            var previous = GetMaidLift(maid);
             if (lift == 0f)
             {
                 RestoreMaidOffset25(maid);
@@ -448,7 +472,20 @@ namespace COM3D2.Highheel.Plugin.Core
                 {
                     MaidOffsets25.Remove(maid);
                     MaidLifts25.Remove(maid);
+                    lift = 0f;
                 }
+            }
+
+            // Maid.Update and TBody.LateUpdate can run in either character order.
+            // Re-evaluate an already updated man when any contender's lift changes.
+            if (previous == lift || !PluginConfig.UseManOffset.Value)
+                return;
+
+            var frame = Time.frameCount;
+            foreach (var actor in ManActors.Values)
+            {
+                if (actor.LastUpdateFrame == frame && actor.IsLinked(maid))
+                    UpdateManOffset(actor.Character);
             }
         }
 
@@ -464,29 +501,47 @@ namespace COM3D2.Highheel.Plugin.Core
             MaidOffsets25.Remove(maid);
         }
 
-        private static void RestoreAllMaidOffsets25()
+        private static Maid GetBodyIKTarget(Maid character)
         {
-            if (MaidOffsets25.Count == 0)
+            var body = character.body0;
+            if (!body || !body.isLoadedBody)
+                return null;
+
+            var ik = body.fullBodyIK;
+            if (ik == null || ik.bodyOffsetCtrl == null)
+                return null;
+
+            var point = ik.bodyOffsetCtrl.pointIKData;
+            return point != null && point.isIKExecNotWeight0
+                ? point.curTargetData?.targetChara : null;
+        }
+
+        // Build the reverse index once per frame, reusing each man's list. A maid may
+        // target one man while also being targeted by any number of other men.
+        private static void RefreshReverseTargets(int frame)
+        {
+            if (reverseFrame == frame)
                 return;
 
-            StaleKeys.Clear();
-            foreach (var pair in MaidOffsets25)
-                StaleKeys.Add(pair.Key);
+            reverseFrame = frame;
+            foreach (var actor in ManActors.Values)
+                actor.ReverseTargets.Clear();
 
-            for (var i = 0; i < StaleKeys.Count; i++)
+            var mgr = GameMain.Instance?.CharacterMgr;
+            if (mgr == null)
+                return;
+
+            var count = mgr.GetMaidCount();
+            for (var i = 0; i < count; i++)
             {
-                var maid = StaleKeys[i];
-                if (MaidOffsets25.TryGetValue(maid, out var applied))
-                {
-                    applied.Suspend();
-                    if (maid)
-                        MaidOffsets25[maid] = applied;
-                    else
-                        MaidOffsets25.Remove(maid);
-                }
-            }
+                var maid = mgr.GetMaid(i);
+                if (!maid || maid.boMAN || !maid.Visible)
+                    continue;
 
-            StaleKeys.Clear();
+                var man = GetBodyIKTarget(maid);
+                if (man && man.boMAN)
+                    GetOrCreateActor(man).ReverseTargets.Add(maid);
+            }
         }
 
         internal static void BeforeManOffset(Maid man)
@@ -515,13 +570,54 @@ namespace COM3D2.Highheel.Plugin.Core
 #endif
         }
 
+        internal static bool IsManual(float value)
+        {
+            return value != 0f && !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static void Consider(Maid maid, ref Maid best, ref float bestLift)
+        {
+            if (!maid || maid.boMAN || !maid.Visible || !maid.body0 || !maid.body0.isLoadedBody)
+                return;
+
+            var lift = GetMaidLift(maid);
+            if (!best || lift > bestLift)
+            {
+                best = maid;
+                bestLift = lift;
+            }
+        }
+
+        private static Maid HighestPartner(ManActor actor, out float lift)
+        {
+            Maid best = null;
+            lift = 0f;
+#if COM3D25_UNITY_2022
+            var frame = Time.frameCount;
+            RefreshReverseTargets(frame);
+            actor.LastUpdateFrame = frame;
+            actor.DirectTarget = GetBodyIKTarget(actor.Character);
+            Consider(actor.DirectTarget, ref best, ref lift);
+            for (var i = 0; i < actor.ReverseTargets.Count; i++)
+                Consider(actor.ReverseTargets[i], ref best, ref lift);
+#endif
+            for (var i = 0; i < actor.Links.Count; i++)
+            {
+                var link = actor.Links[i];
+                if (link.Slot == null || link.Slot.enabled)
+                    Consider(link.Partner, ref best, ref lift);
+            }
+            return best;
+        }
+
         internal static void UpdateManOffset(Maid man)
         {
             if (!man || !man.boMAN)
                 return;
 
             var plugin = Plugin.Instance;
-            if (!PluginConfig.UseManOffset.Value || !plugin || plugin.Configuration == null || !plugin.Configuration.Enabled.Value)
+            if (!plugin || plugin.Configuration == null || !plugin.Configuration.Enabled.Value ||
+                !PluginConfig.UseManOffset.Value || !man.Visible || !man.body0 || !man.body0.isLoadedBody)
             {
                 if (ManActors.TryGetValue(man, out var existingActor))
                     existingActor.Restore();
@@ -530,28 +626,19 @@ namespace COM3D2.Highheel.Plugin.Core
 
             var actor = GetOrCreateActor(man);
 
-            AssignedPartners.TryGetValue(man, out var partner);
-            if (!partner || partner.boMAN || !partner.Visible || !partner.body0 || !partner.body0.isLoadedBody)
-                partner = null;
-
             try
             {
+                var partner = HighestPartner(actor, out var maidLift);
                 var manualOffset = plugin.BodyOffsets.GetManBodyOffsetForScene(
                     Hooks.currentSceneName ?? string.Empty,
                     PluginConfig.EnableGlobalPreSceneOffsetSettings.Value,
                     partner ? partner.body0 : null);
-                var maidLift = partner ? GetMaidLift(partner) : 0f;
-                var lift = 0f;
-
-                if (!float.IsNaN(manualOffset) && !float.IsInfinity(manualOffset) && manualOffset != 0f)
+                var lift = maidLift;
+                if (IsManual(manualOffset))
                 {
                     lift = manualOffset;
                     if (!plugin.EditMode && partner)
                         lift = maidLift == 0f ? 0f : manualOffset * ComputeMaidStanceFactor(partner);
-                }
-                else if (partner)
-                {
-                    lift = maidLift;
                 }
 
                 if (lift == 0f)

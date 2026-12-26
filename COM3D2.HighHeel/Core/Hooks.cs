@@ -31,6 +31,12 @@ namespace COM3D2.Highheel.Plugin.Core
             RightToeAngleCache.Clear();
         }
 
+        internal static void InvalidateToeAngles(ShoeConfig config)
+        {
+            LeftToeAngleCache.Remove(config);
+            RightToeAngleCache.Remove(config);
+        }
+
         private static void OnSceneLoaded(Scene scene, LoadSceneMode sceneMode)
         {
             ManOffsetSync.Reset();
@@ -240,13 +246,10 @@ namespace COM3D2.Highheel.Plugin.Core
 
         internal static List<IndividualAngles> GetIndividualAngles(ShoeConfig config, string side)
         {
-            var useCache = Plugin.Instance == null || !Plugin.Instance.EditMode;
-            if (useCache)
-            {
-                var cache = side == "L" ? LeftToeAngleCache : side == "R" ? RightToeAngleCache : null;
-                if (cache != null && cache.TryGetValue(config, out var cached))
-                    return cached;
-            }
+            // Edit-mode changes invalidate only the edited configuration.
+            var cache = side == "L" ? LeftToeAngleCache : side == "R" ? RightToeAngleCache : null;
+            if (cache != null && cache.TryGetValue(config, out var cached))
+                return cached;
 
             List<IndividualAngles> angles;
             if (side == "L")
@@ -272,13 +275,8 @@ namespace COM3D2.Highheel.Plugin.Core
             else
                 angles = new List<IndividualAngles>(); // return an empty list if the side is neither L nor R
 
-            if (useCache)
-            {
-                if (side == "L")
-                    LeftToeAngleCache[config] = angles;
-                else if (side == "R")
-                    RightToeAngleCache[config] = angles;
-            }
+            if (cache != null)
+                cache[config] = angles;
 
             return angles;
         }
@@ -409,66 +407,89 @@ namespace COM3D2.Highheel.Plugin.Core
                 ShoeConfigs.Remove(__instance);
         }
 
+        // SetManOffsetPos doesn't receive the motion slot. Keep the calling tag's slot
+        // so a reload can retire just its links, including links to secondary characters.
+        [System.ThreadStatic] private static MotionKagManager offsetSlot;
+
+        [HarmonyPrefix]
+        [HarmonyPatch(typeof(BaseKagManager), nameof(BaseKagManager.TagSetManOffsetPos))]
+        public static void BeforeManOffsetTag(BaseKagManager __instance, out MotionKagManager __state)
+        {
+            __state = offsetSlot;
+            offsetSlot = __instance as MotionKagManager;
+        }
+
+        [HarmonyFinalizer]
+        [HarmonyPatch(typeof(BaseKagManager), nameof(BaseKagManager.TagSetManOffsetPos))]
+        public static void AfterManOffsetTag(MotionKagManager __state)
+        {
+            offsetSlot = __state;
+        }
+
         [HarmonyPostfix]
         [HarmonyPatch(typeof(CharacterMgr), nameof(CharacterMgr.SetManOffsetPos),
             typeof(Maid), typeof(Maid), typeof(int), typeof(bool),
             typeof(CharacterMgr.CharaPer), typeof(CharacterMgr.PenisPer))]
         public static void OnSetManOffsetPos(Maid __0, Maid __1)
         {
-            ManOffsetSync.Bind(__0, __1);
+            ManOffsetSync.Bind(__0, __1, offsetSlot);
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMaid), typeof(Maid))]
-        public static void OnSetMainMaidByMaid(MotionKagManager __instance, Maid __result)
+        public static void OnSetMainMaidByMaid(MotionKagManager __instance)
         {
-            ManOffsetSync.Bind(__instance.main_man, __result);
+            ManOffsetSync.RefreshSlot(__instance);
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMaid), typeof(string))]
-        public static void OnSetMainMaidByGuid(MotionKagManager __instance, Maid __result)
+        public static void OnSetMainMaidByGuid(MotionKagManager __instance)
         {
-            ManOffsetSync.Bind(__instance.main_man, __result);
+            ManOffsetSync.RefreshSlot(__instance);
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(string))]
-        public static void AfterSetMainManByGuid(MotionKagManager __instance, Maid __result)
+        public static void AfterSetMainManByGuid(MotionKagManager __instance)
         {
-            ManOffsetSync.Bind(__result, __instance.main_maid);
+            ManOffsetSync.RefreshSlot(__instance);
         }
 
         [HarmonyPostfix]
         [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(Maid))]
-        public static void AfterSetMainManByMaid(MotionKagManager __instance, Maid __result)
+        public static void AfterSetMainManByMaid(MotionKagManager __instance)
         {
-            ManOffsetSync.Bind(__result, __instance.main_maid);
+            ManOffsetSync.RefreshSlot(__instance);
         }
 
 #if COM3D2
+        // 2.x inherits LoadScriptFile. Only motion scripts carry a character pair.
         [HarmonyPostfix]
-        [HarmonyPatch(typeof(Maid), "OffsetUpdate")]
-        public static void AfterManOffsetUpdate(Maid __instance)
+        [HarmonyPatch(typeof(BaseKagManager), nameof(BaseKagManager.LoadScriptFile), typeof(string), typeof(string))]
+        public static void AfterLoadScriptFile(BaseKagManager __instance)
+        {
+            if (__instance is MotionKagManager slot)
+                ManOffsetSync.RefreshSlot(slot);
+        }
+
+        // 2.x writes the man's base position in Update, alongside the female transpiler below.
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(Maid), "Update")]
+        public static void AfterManUpdate(Maid __instance)
         {
             if (__instance && __instance.boMAN)
                 ManOffsetSync.UpdateManOffset(__instance);
         }
+#else
+        // The 3.x override can replace either character without calling SetMainMaid/Man.
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.LoadScriptFile), typeof(string), typeof(string))]
+        public static void AfterLoadScriptFile(MotionKagManager __instance)
+        {
+            ManOffsetSync.RefreshSlot(__instance);
+        }
 #endif
-
-        [HarmonyPrefix]
-        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(string))]
-        public static void OnSetMainManByGuid(MotionKagManager __instance)
-        {
-            ManOffsetSync.ClearSlotBinding(__instance);
-        }
-
-        [HarmonyPrefix]
-        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(Maid))]
-        public static void OnSetMainManByMaid(MotionKagManager __instance)
-        {
-            ManOffsetSync.ClearSlotBinding(__instance);
-        }
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(CharacterMgr), nameof(CharacterMgr.Deactivate), typeof(int), typeof(bool))]

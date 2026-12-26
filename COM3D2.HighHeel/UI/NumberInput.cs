@@ -6,7 +6,7 @@ namespace COM3D2.Highheel.Plugin.UI
 {
     public class NumberInput
     {
-        private static readonly GUILayoutOption TextFieldLayout = GUILayout.Width(70f);
+        private static readonly GUILayoutOption[] TextFieldLayout = { GUILayout.Width(70f) };
         private readonly GUIContent label;
 
         private string textFieldValue = string.Empty;
@@ -31,11 +31,15 @@ namespace COM3D2.Highheel.Plugin.UI
 
         public event EventHandler<NumberInputEventArgs> InputChangeEvent;
 
-        public void Draw()
-        {
-            GUILayout.BeginHorizontal();
+        public void Draw() => Draw(null);
 
-            GUILayout.Label(label);
+        internal void Draw(string labelText)
+        {
+            GUILayout.BeginHorizontal(MainWindow.NoOptions);
+
+            if (labelText != null)
+                label.text = labelText;
+            GUILayout.Label(label, MainWindow.NoOptions);
 
             var tempText = GUILayout.TextField(textFieldValue, TextFieldLayout);
 

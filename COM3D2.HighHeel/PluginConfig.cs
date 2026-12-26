@@ -23,7 +23,7 @@ namespace COM3D2.Highheel.Plugin
 
             EnableGlobalPreSceneOffsetSettings = config.Bind(configSection,nameof(EnableGlobalPreSceneOffsetSettings) , false, "If ture, enable global pre-scene offset settings, else use pre-shoes pre-scene offset settings");
 
-            UseManOffset = config.Bind(configSection, nameof(UseManOffset), false, "If true, offset men to align with maids (uses non-zero manual ManBodyOffset when set, otherwise auto-syncs to the paired maid's lift)");
+            UseManOffset = config.Bind(configSection, nameof(UseManOffset), false, "Align each man with the linked maid who has the largest current lift. A non-zero ManBodyOffset overrides automatic height.");
         }
     }
 }

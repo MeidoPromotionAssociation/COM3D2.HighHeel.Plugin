@@ -104,9 +104,6 @@ namespace COM3D2.Highheel.Plugin.Core
         [HarmonyPatch(typeof(TBody), "LateUpdate")]
         public static void LateUpdate(TBody __instance)
         {
-            if (PluginConfig.UseManOffset.Value)
-                ManOffsetSync.Tick();
-
 #if COM3D2
             if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
                 return;
@@ -123,42 +120,43 @@ namespace COM3D2.Highheel.Plugin.Core
 #if COM3D2
         private static void ProcessMaid(TBody __instance)
         {
-            var syncedByTick = ManOffsetSync.DidSyncMaidsThisFrame;
             if (!__instance.GetSlotVisible(TBody.SlotID.shoes))
             {
-                if (!syncedByTick)
-                    HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
-                return;
+                HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
             }
-
-            if (!MaidTransforms.TryGetValue(__instance, out var transforms))
+            else if (MaidTransforms.TryGetValue(__instance, out var offsetTransforms))
             {
-                if (!syncedByTick)
+                var offsetConfig = Plugin.Instance.EditMode ? Plugin.Instance.EditModeConfig : GetConfig(__instance);
+                if (offsetConfig != null)
+                {
+                    var maid = __instance.maid;
+                    var lift = maid && maid.Visible
+                        ? ManOffsetSync.ComputeMaidLift(maid, true, offsetConfig, offsetTransforms)
+                        : 0f;
+                    HighHeelBodyOffset.SetBodyOffset(__instance, lift);
+                }
+                else if (offsetConfig == null)
+                {
                     HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
-                return;
+                }
             }
-
-            var config = Plugin.Instance.EditMode ? Plugin.Instance.EditModeConfig : GetConfig(__instance);
-            if (config == null)
+            else
             {
-                if (!syncedByTick)
-                    HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
-                return;
-            }
-
-            if (!syncedByTick)
-            {
-                var maid = __instance.maid;
-                var lift = maid && maid.Visible
-                    ? ManOffsetSync.ComputeMaidLift(maid, true, config, transforms)
-                    : 0f;
-                HighHeelBodyOffset.SetBodyOffset(__instance, lift);
+                HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
             }
 
             if (!Plugin.IsDance && !__instance.GetAnimation().isPlaying)
             {
                 return;
             }
+
+            if (!__instance.GetSlotVisible(TBody.SlotID.shoes) ||
+                !MaidTransforms.TryGetValue(__instance, out var transforms))
+                return;
+
+            var config = Plugin.Instance.EditMode ? Plugin.Instance.EditModeConfig : GetConfig(__instance);
+            if (config == null)
+                return;
 
             ApplyMaidTransformations(__instance, config, transforms);
         }
@@ -419,6 +417,44 @@ namespace COM3D2.Highheel.Plugin.Core
         {
             ManOffsetSync.Bind(__0, __1);
         }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMaid), typeof(Maid))]
+        public static void OnSetMainMaidByMaid(MotionKagManager __instance, Maid __result)
+        {
+            ManOffsetSync.Bind(__instance.main_man, __result);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMaid), typeof(string))]
+        public static void OnSetMainMaidByGuid(MotionKagManager __instance, Maid __result)
+        {
+            ManOffsetSync.Bind(__instance.main_man, __result);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(string))]
+        public static void AfterSetMainManByGuid(MotionKagManager __instance, Maid __result)
+        {
+            ManOffsetSync.Bind(__result, __instance.main_maid);
+        }
+
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(Maid))]
+        public static void AfterSetMainManByMaid(MotionKagManager __instance, Maid __result)
+        {
+            ManOffsetSync.Bind(__result, __instance.main_maid);
+        }
+
+#if COM3D2
+        [HarmonyPostfix]
+        [HarmonyPatch(typeof(Maid), "OffsetUpdate")]
+        public static void AfterManOffsetUpdate(Maid __instance)
+        {
+            if (__instance && __instance.boMAN)
+                ManOffsetSync.UpdateManOffset(__instance);
+        }
+#endif
 
         [HarmonyPrefix]
         [HarmonyPatch(typeof(MotionKagManager), nameof(MotionKagManager.SetMainMan), typeof(string))]

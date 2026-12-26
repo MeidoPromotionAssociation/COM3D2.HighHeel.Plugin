@@ -101,6 +101,9 @@ namespace COM3D2.Highheel.Plugin.Core
             if (body == null)
                 return;
 
+            if (__instance.bone == null)
+                return;
+
             var config = Plugin.Instance.Configuration.Enabled.Value ? Hooks.GetActiveConfig(body) : null;
             state.ShouldApply = config != null;
             if (!state.ShouldApply)
@@ -151,6 +154,11 @@ namespace COM3D2.Highheel.Plugin.Core
 
             var left = __instance.isLeft;
             var foot = __instance.bone;
+            if (foot == null)
+            {
+                state.ShouldApply = false;
+                return;
+            }
             var euler = foot.localEulerAngles;
 
             // 走到这里说明官方这一帧确实转了，applied 就是它加的角度（最多 25°）
@@ -215,16 +223,12 @@ namespace COM3D2.Highheel.Plugin.Core
                 return;
             }
 
-            // 有 hhmod 配置时离地由插件按配置和姿态衰减算：趁原版尚未改 m_goOffset（骨骼树未标 Dirty）
-            // 直接复用 Tick 缓存或算好本帧 lift，同时临时关掉官方 0.03 补偿并在 Postfix 还原。
-            // With an hhmod config, reuse Tick's lift or compute it now while the bone hierarchy is clean,
-            // and temporarily suppress the official 0.03 offset until Postfix restores the flag.
+            // 有 hhmod 配置时在 OffsetUpdate 前计算离地高度，同时临时关闭官方补偿。
+            // Compute this maid's lift during her own OffsetUpdate and suppress the official offset.
             var config = Hooks.GetActiveConfig(__instance.body0);
             if (config != null)
             {
-                if (!ManOffsetSync.TryGetCachedMaidLift25(__instance, originalHighHeelOffsetOn, out var lift))
-                    lift = ManOffsetSync.ComputeMaidLift(__instance, originalHighHeelOffsetOn, config);
-
+                var lift = ManOffsetSync.ComputeMaidLift(__instance, originalHighHeelOffsetOn, config);
                 PendingMaidLifts[__instance] = lift;
                 __instance.isHighHeelOffsetOn = false;
             }

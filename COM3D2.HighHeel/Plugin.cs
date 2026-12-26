@@ -103,8 +103,6 @@ namespace COM3D2.Highheel.Plugin
 
         private void Update()
         {
-            ManOffsetSync.BeginFrame();
-
             if (Configuration.UIShortcut.Value.IsUp())
             {
                 ToggleGUI();

@@ -33,6 +33,7 @@ namespace COM3D2.Highheel.Plugin.Core
 
         private static readonly Dictionary<HandFootIKCtrl, FootState> FootStates = new();
         private static readonly Dictionary<Maid, bool> SavedHighHeelOffsetOn = new();
+        private static readonly Dictionary<Maid, float> PendingMaidLifts = new();
 
         internal static bool GetOriginalHighHeelOffsetOn(Maid maid)
         {
@@ -46,13 +47,17 @@ namespace COM3D2.Highheel.Plugin.Core
 
         internal static void ForgetMaid(Maid maid)
         {
-            if (maid != null)
-                SavedHighHeelOffsetOn.Remove(maid);
+            if (maid == null)
+                return;
+
+            SavedHighHeelOffsetOn.Remove(maid);
+            PendingMaidLifts.Remove(maid);
         }
 
         internal static void Reset()
         {
             SavedHighHeelOffsetOn.Clear();
+            PendingMaidLifts.Clear();
             FootStates.Clear();
         }
 
@@ -192,22 +197,41 @@ namespace COM3D2.Highheel.Plugin.Core
                 return;
             }
 
-            // 先撤销上次插件写入的局部偏移，防止旧素体在 boOffsetY == false 时跨帧累加
-            // Suspend any previous plugin offset so legacy bodies with boOffsetY == false never drift
-            ManOffsetSync.SuspendMaidOffset25(__instance);
+            // 仅在旧素体且 boOffsetY == false（原版不会覆写 m_goOffset）时撤销上次写入，
+            // 其余情况直接清跟踪状态，避免在原版 SetPosOffsetDirect 前无谓标 Dirty 触发多余骨骼树重算。
+            // Only revert localPosition when the official OffsetUpdate will not overwrite it;
+            // otherwise clear tracking without dirtying the bone hierarchy.
+            ManOffsetSync.PrepareMaidOffsetUpdate25(__instance);
 
-            if (!SavedHighHeelOffsetOn.ContainsKey(__instance))
-                SavedHighHeelOffsetOn[__instance] = __instance.isHighHeelOffsetOn;
+            if (!SavedHighHeelOffsetOn.TryGetValue(__instance, out var originalHighHeelOffsetOn))
+            {
+                originalHighHeelOffsetOn = __instance.isHighHeelOffsetOn;
+                SavedHighHeelOffsetOn[__instance] = originalHighHeelOffsetOn;
+            }
 
             if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value || __instance.body0 == null)
+            {
+                PendingMaidLifts.Remove(__instance);
                 return;
+            }
 
-            // 有 hhmod 配置时离地由插件按配置和姿态衰减算，临时关掉官方的固定 0.03 补偿并在 Postfix 还原，
-            // 既避免两笔叠加，也不破坏游戏脚本原本的 highheeloffsetoff 状态。
-            // With an hhmod config the plugin owns the offset, so temporarily suppress the official 0.03
-            // and restore the flag in Postfix without stacking or losing the script's original state.
-            if (Hooks.GetActiveConfig(__instance.body0) != null)
+            // 有 hhmod 配置时离地由插件按配置和姿态衰减算：趁原版尚未改 m_goOffset（骨骼树未标 Dirty）
+            // 直接复用 Tick 缓存或算好本帧 lift，同时临时关掉官方 0.03 补偿并在 Postfix 还原。
+            // With an hhmod config, reuse Tick's lift or compute it now while the bone hierarchy is clean,
+            // and temporarily suppress the official 0.03 offset until Postfix restores the flag.
+            var config = Hooks.GetActiveConfig(__instance.body0);
+            if (config != null)
+            {
+                if (!ManOffsetSync.TryGetCachedMaidLift25(__instance, originalHighHeelOffsetOn, out var lift))
+                    lift = ManOffsetSync.ComputeMaidLift(__instance, originalHighHeelOffsetOn, config);
+
+                PendingMaidLifts[__instance] = lift;
                 __instance.isHighHeelOffsetOn = false;
+            }
+            else
+            {
+                PendingMaidLifts.Remove(__instance);
+            }
         }
 
         [HarmonyPostfix]
@@ -223,19 +247,20 @@ namespace COM3D2.Highheel.Plugin.Core
                 return;
             }
 
-            var originalHighHeelOffsetOn = __instance.isHighHeelOffsetOn;
             if (SavedHighHeelOffsetOn.TryGetValue(__instance, out var saved))
             {
-                originalHighHeelOffsetOn = saved;
                 __instance.isHighHeelOffsetOn = saved;
                 SavedHighHeelOffsetOn.Remove(__instance);
             }
 
+            var hasPendingLift = PendingMaidLifts.TryGetValue(__instance, out var lift);
+            if (hasPendingLift)
+                PendingMaidLifts.Remove(__instance);
+
             if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
                 return;
 
-            var lift = ManOffsetSync.ComputeMaidLift(__instance, originalHighHeelOffsetOn);
-            ManOffsetSync.ApplyMaidOffset25(__instance, lift);
+            ManOffsetSync.ApplyMaidOffset25(__instance, hasPendingLift ? lift : 0f);
         }
     }
 }

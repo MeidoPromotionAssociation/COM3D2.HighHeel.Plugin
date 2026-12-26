@@ -73,12 +73,18 @@ namespace COM3D2.Highheel.Plugin.Core
 
                 offsetTransform = null;
             }
+
+            public void ClearTracking()
+            {
+                offsetTransform = null;
+            }
         }
 
         private sealed class MaidEntry
         {
             public Maid Maid;
             public float Lift;
+            public bool HighHeelOffsetAllowed;
         }
 
         private sealed class ManActor
@@ -123,6 +129,11 @@ namespace COM3D2.Highheel.Plugin.Core
                 appliedOffset.Suspend();
             }
 
+            public void ClearTracking()
+            {
+                appliedOffset.ClearTracking();
+            }
+
             public void Restore()
             {
                 appliedOffset.Suspend();
@@ -163,64 +174,72 @@ namespace COM3D2.Highheel.Plugin.Core
         /// 2. Pelvis-to-foot height normalized by the character's own leg length (separating standing
         ///    from sitting/kneeling/deep squats across all heights and body types).
         /// </summary>
-        internal static float ComputeMaidStanceFactor(Maid maid)
+        internal static float ComputeMaidStanceFactor(Maid maid, MaidTransforms transforms = null)
         {
             if (!maid || !maid.body0)
                 return 0f;
 
             var body = maid.body0;
-            if (!body.Pelvis || !body.Thigh_L || !body.Thigh_R)
+            var pelvis = body.Pelvis;
+            var thighL = body.Thigh_L;
+            var thighR = body.Thigh_R;
+            if (!pelvis || !thighL || !thighR)
                 return 0f;
 
-            if (!Hooks.MaidTransforms.TryGetValue(body, out var transforms) ||
-                transforms == null ||
-                !transforms.FootL ||
-                !transforms.FootR)
-            {
+            if (transforms == null && !Hooks.MaidTransforms.TryGetValue(body, out transforms))
                 return 0f;
-            }
 
-            // 1. 官方朝向点积（参考 COM3D2.5 Maid.OffsetUpdate）
-            // 1. Official bone orientation dot product (matches COM3D2.5 Maid.OffsetUpdate)
-            var footUp = Mathf.Clamp01(Mathf.Max(
-                Vector3.Dot(Vector3.up, transforms.FootL.right),
-                Vector3.Dot(Vector3.up, transforms.FootR.right)));
+            if (transforms == null)
+                return 0f;
+
+            var footL = transforms.FootL;
+            var footR = transforms.FootR;
+            if (!footL || !footR)
+                return 0f;
+
+            // 1. 官方朝向点积（Vector3.Dot(Vector3.up, v) == v.y，参考 COM3D2.5 Maid.OffsetUpdate）
+            // 1. Official bone orientation dot product (Vector3.Dot(Vector3.up, v) == v.y)
+            var footUp = Mathf.Clamp01(Mathf.Max(footL.right.y, footR.right.y));
             if (footUp <= 0f)
                 return 0f;
 
-            var upperUp = Mathf.Clamp01(Mathf.Max(
-                Vector3.Dot(Vector3.up, -body.Pelvis.right),
-                Vector3.Dot(Vector3.up, body.Thigh_L.right),
-                Vector3.Dot(Vector3.up, body.Thigh_R.right)));
+            var upperUp = Mathf.Clamp01(Mathf.Max(-pelvis.right.y, thighL.right.y, thighR.right.y));
             var orientationFactor = footUp * upperUp;
             if (orientationFactor <= 0f)
                 return 0f;
 
-            // 2. 按自身腿长归一化的骨盆-脚高差（避免写死绝对米数阈值）
-            // 2. Leg-length-normalized pelvis-to-foot gap (avoids hardcoded meter thresholds)
-            var legLength = ComputeLegLength(body, transforms);
+            // 2. 按自身腿长归一化的骨盆-脚高差（缓存各骨骼坐标，避免重复读 Transform.position）
+            // 2. Leg-length-normalized pelvis-to-foot gap (cache bone positions to avoid redundant P/Invoke)
+            var footLPos = footL.position;
+            var footRPos = footR.position;
+            var gap = pelvis.position.y - Mathf.Min(footLPos.y, footRPos.y);
+            if (gap <= 0f)
+                return 0f;
+
+            var calfL = body.Calf_L;
+            var leftLen = 0f;
+            if (calfL)
+            {
+                var calfLPos = calfL.position;
+                leftLen = Vector3.Distance(thighL.position, calfLPos) + Vector3.Distance(calfLPos, footLPos);
+            }
+
+            var calfR = body.Calf_R;
+            var rightLen = 0f;
+            if (calfR)
+            {
+                var calfRPos = calfR.position;
+                rightLen = Vector3.Distance(thighR.position, calfRPos) + Vector3.Distance(calfRPos, footRPos);
+            }
+
+            var legLength = Mathf.Max(leftLen, rightLen);
             if (legLength <= 1e-4f)
                 return orientationFactor;
 
-            var gap = body.Pelvis.position.y - Mathf.Min(transforms.FootL.position.y, transforms.FootR.position.y);
             var heightFactor = Mathf.Clamp01((gap / legLength - NormalizedGapMin) / NormalizedGapSpan);
 
             var result = orientationFactor * heightFactor;
             return float.IsNaN(result) || float.IsInfinity(result) ? 0f : result;
-        }
-
-        private static float ComputeLegLength(TBody body, MaidTransforms transforms)
-        {
-            var leftLen = body.Calf_L && body.Thigh_L && transforms.FootL
-                ? Vector3.Distance(body.Thigh_L.position, body.Calf_L.position) +
-                  Vector3.Distance(body.Calf_L.position, transforms.FootL.position)
-                : 0f;
-            var rightLen = body.Calf_R && body.Thigh_R && transforms.FootR
-                ? Vector3.Distance(body.Thigh_R.position, body.Calf_R.position) +
-                  Vector3.Distance(body.Calf_R.position, transforms.FootR.position)
-                : 0f;
-
-            return Mathf.Max(leftLen, rightLen);
         }
 
         /// <summary>
@@ -228,7 +247,11 @@ namespace COM3D2.Highheel.Plugin.Core
         /// Computes the maid's effective lift for this frame (with scene override and stance attenuation;
         /// unattenuated in EditMode so tuning values is predictable).
         /// </summary>
-        internal static float ComputeMaidLift(Maid maid, bool highHeelOffsetAllowed = true)
+        internal static float ComputeMaidLift(
+            Maid maid,
+            bool highHeelOffsetAllowed = true,
+            ShoeConfig preResolvedConfig = null,
+            MaidTransforms preResolvedTransforms = null)
         {
             var plugin = Plugin.Instance;
             if (plugin == null || plugin.Configuration == null || !plugin.Configuration.Enabled.Value)
@@ -241,7 +264,7 @@ namespace COM3D2.Highheel.Plugin.Core
             if (!body || !body.isLoadedBody || !body.GetSlotVisible(TBody.SlotID.shoes))
                 return 0f;
 
-            var config = Hooks.GetActiveConfig(body);
+            var config = preResolvedConfig ?? Hooks.GetActiveConfig(body);
             if (config == null)
                 return 0f;
 
@@ -259,31 +282,42 @@ namespace COM3D2.Highheel.Plugin.Core
             if (plugin.EditMode)
                 return rawOffset;
 
-            return rawOffset * ComputeMaidStanceFactor(maid);
+            return rawOffset * ComputeMaidStanceFactor(maid, preResolvedTransforms);
         }
 
         internal static void BeginFrame()
         {
-            for (var i = 0; i < manCount; i++)
-                Men[i].Clear();
-
-            for (var i = 0; i < maidCount; i++)
+            if (manCount > 0)
             {
-                Maids[i].Maid = null;
-                Maids[i].Lift = 0f;
+                for (var i = 0; i < manCount; i++)
+                    Men[i].Clear();
+
+                manCount = 0;
             }
 
-            maidCount = 0;
-            manCount = 0;
+            if (maidCount > 0)
+            {
+                for (var i = 0; i < maidCount; i++)
+                {
+                    Maids[i].Maid = null;
+                    Maids[i].Lift = 0f;
+                    Maids[i].HighHeelOffsetAllowed = false;
+                }
+
+                maidCount = 0;
+            }
 
 #if COM3D25_UNITY_2022
             // 2.5 女仆的偏移由 Hooks25.BeforeOffsetUpdate 在每次 OffsetUpdate 前按需撤销，
             // 正常启用状态下不在 BeginFrame 里误撤同帧刚施加的值；仅在插件关闭时统一还原。
             // In 2.5 each maid suspends her own offset in BeforeOffsetUpdate; only restore all here
             // when the plugin is disabled so we never wipe an offset already applied this frame.
-            var plugin = Plugin.Instance;
-            if (!plugin || plugin.Configuration == null || !plugin.Configuration.Enabled.Value)
-                RestoreAllMaidOffsets25();
+            if (MaidOffsets25.Count > 0)
+            {
+                var plugin = Plugin.Instance;
+                if (!plugin || plugin.Configuration == null || !plugin.Configuration.Enabled.Value)
+                    RestoreAllMaidOffsets25();
+            }
 #endif
         }
 
@@ -391,16 +425,51 @@ namespace COM3D2.Highheel.Plugin.Core
 
 #if COM3D25_UNITY_2022
         /// <summary>
-        /// 2.5 女仆 OffsetUpdate 前先撤销上一次写入的偏移，防止旧素体在 boOffsetY == false 时每帧累加飞天。
-        /// Suspends our previous maid offset before OffsetUpdate so legacy bodies with boOffsetY == false
-        /// never accumulate offsets across frames.
+        /// 判断原版 Maid.OffsetUpdate 是否会调用 SetPosOffsetDirect 覆写 m_goOffset.localPosition。
+        /// Checks whether the official Maid.OffsetUpdate overwrites m_goOffset.localPosition via SetPosOffsetDirect.
         /// </summary>
-        internal static void SuspendMaidOffset25(Maid maid)
+        private static bool WillGameOverwriteOffset25(Maid character)
         {
-            if (!maid || maid.boMAN)
+            var body = character ? character.body0 : null;
+            return body && (body.IsCrcBody || (character.boOffsetY && body.ToeL));
+        }
+
+        /// <summary>
+        /// 2.5 女仆 OffsetUpdate 前处理：
+        /// 仅当原版不会覆写 m_goOffset（旧素体且 boOffsetY == false）时才撤销上次写入以防累加；
+        /// 否则仅清除跟踪状态、不写 localPosition，避免无谓把整棵骨骼树标 Dirty 触发多余矩阵重算。
+        /// </summary>
+        internal static void PrepareMaidOffsetUpdate25(Maid maid)
+        {
+            if (!maid || maid.boMAN || !MaidOffsets25.TryGetValue(maid, out var applied))
                 return;
 
-            RestoreMaidOffset25(maid);
+            if (WillGameOverwriteOffset25(maid))
+                applied.ClearTracking();
+            else
+                applied.Suspend();
+
+            MaidOffsets25[maid] = applied;
+        }
+
+        /// <summary>
+        /// 若本帧 Tick 已算过该女仆的 Lift 且 highheeloffsetoff 状态一致，直接复用结果避免重复计算与读骨骼。
+        /// Reuses the lift already computed by Tick this frame when the highheeloffsetoff state matches.
+        /// </summary>
+        internal static bool TryGetCachedMaidLift25(Maid maid, bool highHeelOffsetAllowed, out float lift)
+        {
+            if (lastFrame == Time.frameCount && maidCount > 0)
+            {
+                var entry = FindMaid(maid);
+                if (entry != null && entry.HighHeelOffsetAllowed == highHeelOffsetAllowed)
+                {
+                    lift = entry.Lift;
+                    return true;
+                }
+            }
+
+            lift = 0f;
+            return false;
         }
 
         /// <summary>
@@ -492,7 +561,12 @@ namespace COM3D2.Highheel.Plugin.Core
 
             var actor = FindMan(man);
             if (actor != null && actor.Owner)
-                actor.Suspend();
+            {
+                if (WillGameOverwriteOffset25(man))
+                    actor.ClearTracking();
+                else
+                    actor.Suspend();
+            }
         }
 
         internal static void AfterManOffset(Maid man)
@@ -506,8 +580,13 @@ namespace COM3D2.Highheel.Plugin.Core
         }
 #endif
 
+        internal static bool DidSyncMaidsThisFrame => lastFrame == Time.frameCount && manCount > 0;
+
         internal static void Tick()
         {
+            if (!PluginConfig.UseManOffset.Value)
+                return;
+
             var currentFrame = Time.frameCount;
             if (currentFrame == lastFrame)
                 return;
@@ -526,6 +605,20 @@ namespace COM3D2.Highheel.Plugin.Core
                     return;
 
                 var charMgr = game.CharacterMgr;
+
+                // 先检查男主槽位（固定 7 槽）：场上没有活跃男主时直接返回，避免单人/舞蹈等场景扫描女仆槽位
+                // Check man slots first (fixed 7 slots): bail out immediately when no active men exist
+                var totalMen = charMgr.GetManCount();
+                for (var i = 0; i < totalMen; i++)
+                {
+                    var man = charMgr.GetMan(i);
+                    if (IsReady(man) && man.boMAN)
+                        AddMan(man);
+                }
+
+                if (manCount == 0)
+                    return;
+
                 var totalMaids = charMgr.GetMaidCount();
                 for (var i = 0; i < totalMaids; i++)
                 {
@@ -544,26 +637,15 @@ namespace COM3D2.Highheel.Plugin.Core
 
                     var entry = AddMaid(maid);
 #if COM3D25_UNITY_2022
-                    entry.Lift = ComputeMaidLift(maid, Hooks25.GetOriginalHighHeelOffsetOn(maid));
+                    var allowed = Hooks25.GetOriginalHighHeelOffsetOn(maid);
+                    entry.HighHeelOffsetAllowed = allowed;
+                    entry.Lift = ComputeMaidLift(maid, allowed);
 #else
+                    entry.HighHeelOffsetAllowed = true;
                     entry.Lift = ComputeMaidLift(maid);
                     HighHeelBodyOffset.SetBodyOffset(maid.body0, entry.Lift);
 #endif
                 }
-
-                if (!PluginConfig.UseManOffset.Value)
-                    return;
-
-                var totalMen = charMgr.GetManCount();
-                for (var i = 0; i < totalMen; i++)
-                {
-                    var man = charMgr.GetMan(i);
-                    if (IsReady(man) && man.boMAN)
-                        AddMan(man);
-                }
-
-                if (manCount == 0)
-                    return;
 
                 MatchMen(game);
                 ApplyManOffsets(plugin);

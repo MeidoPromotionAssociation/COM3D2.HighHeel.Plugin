@@ -104,7 +104,8 @@ namespace COM3D2.Highheel.Plugin.Core
         [HarmonyPatch(typeof(TBody), "LateUpdate")]
         public static void LateUpdate(TBody __instance)
         {
-            ManOffsetSync.Tick();
+            if (PluginConfig.UseManOffset.Value)
+                ManOffsetSync.Tick();
 
 #if COM3D2
             if (Plugin.Instance == null || !Plugin.Instance.Configuration.Enabled.Value)
@@ -122,18 +123,39 @@ namespace COM3D2.Highheel.Plugin.Core
 #if COM3D2
         private static void ProcessMaid(TBody __instance)
         {
-            if (!__instance.GetSlotVisible(TBody.SlotID.shoes) || (!Plugin.IsDance && !__instance.GetAnimation().isPlaying))
+            var syncedByTick = ManOffsetSync.DidSyncMaidsThisFrame;
+            if (!__instance.GetSlotVisible(TBody.SlotID.shoes))
             {
+                if (!syncedByTick)
+                    HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
                 return;
             }
 
             if (!MaidTransforms.TryGetValue(__instance, out var transforms))
             {
+                if (!syncedByTick)
+                    HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
                 return;
             }
 
             var config = Plugin.Instance.EditMode ? Plugin.Instance.EditModeConfig : GetConfig(__instance);
             if (config == null)
+            {
+                if (!syncedByTick)
+                    HighHeelBodyOffset.SetBodyOffset(__instance, 0f);
+                return;
+            }
+
+            if (!syncedByTick)
+            {
+                var maid = __instance.maid;
+                var lift = maid && maid.Visible
+                    ? ManOffsetSync.ComputeMaidLift(maid, true, config, transforms)
+                    : 0f;
+                HighHeelBodyOffset.SetBodyOffset(__instance, lift);
+            }
+
+            if (!Plugin.IsDance && !__instance.GetAnimation().isPlaying)
             {
                 return;
             }

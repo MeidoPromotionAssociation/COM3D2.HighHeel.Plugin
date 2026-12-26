@@ -74,7 +74,13 @@ namespace COM3D2.Highheel.Plugin.Core
 
         public static void SetBodyOffset(TBody body, float offset)
         {
-            if (body != null) BodyOffsets[body] = offset;
+            if (body == null)
+                return;
+
+            if (offset == 0f)
+                BodyOffsets.Remove(body);
+            else
+                BodyOffsets[body] = offset;
         }
 
         public static void Remove(TBody body)

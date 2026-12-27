@@ -1,0 +1,62 @@
+{
+  "BodyOffset": 0.04,
+  "ManBodyOffset": 0.0,
+  "PerSceneBodyOffsets": {},
+  "PerSceneManBodyOffsets": {},
+
+  "FootLAngle": 20.0,
+  "FootLMax": 88.0,
+  
+  "ToeL0AngleX": 8.0,
+  "ToeL0AngleY": -2.0,
+  "ToeL0AngleZ": -13.0,
+  
+  "ToeL01AngleX": 0.0,
+  "ToeL01AngleY": 0.0,
+  "ToeL01AngleZ": 0.0,
+  
+  "ToeL1AngleX": 0.0,
+  "ToeL1AngleY": 0.0,
+  "ToeL1AngleZ": -20.0,
+  
+  "ToeL11AngleX": 0.0,
+  "ToeL11AngleY": 0.0,
+  "ToeL11AngleZ": 0.0,
+  
+  "ToeL2AngleX": 0.0,
+  "ToeL2AngleY": 0.0,
+  "ToeL2AngleZ": -13.0,
+  
+  "ToeL21AngleX": 0.0,
+  "ToeL21AngleY": 0.0,
+  "ToeL21AngleZ": -11.0,
+  
+  
+  
+  "FootRAngle": 20.0,
+  "FootRMax": 88.0,
+  
+  "ToeR0AngleX": -8.0,
+  "ToeR0AngleY": 2.0,
+  "ToeR0AngleZ": -13.0,
+  
+  "ToeR01AngleX": 0.0,
+  "ToeR01AngleY": 0.0,
+  "ToeR01AngleZ": 0.0,
+  
+  "ToeR1AngleX": 0.0,
+  "ToeR1AngleY": 0.0,
+  "ToeR1AngleZ": -20.0,
+  
+  "ToeR11AngleX": 0.0,
+  "ToeR11AngleY": 0.0,
+  "ToeR11AngleZ": 0.0,
+  
+  "ToeR2AngleX": 0.0,
+  "ToeR2AngleY": 0.0,
+  "ToeR2AngleZ": -13.0,
+  
+  "ToeR21AngleX": 0.0,
+  "ToeR21AngleY": 0.0,
+  "ToeR21AngleZ": -11.0
+}
